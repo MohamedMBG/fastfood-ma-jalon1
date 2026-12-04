@@ -1,0 +1,91 @@
+name: fastfood-ma-jalon1
+
+x-spark: &spark
+  image: fastfood-ma-jalon1-spark:local
+  environment:
+    SPARK_DAEMON_MEMORY: 384m
+  init: true
+
+services:
+  kafka:
+    image: apache/kafka:4.1.2
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:9092", "--list"]
+      interval: 8s
+      timeout: 10s
+      retries: 12
+
+  minio:
+    image: bitnamilegacy/minio@sha256:451fe6858cb770cc9d0e77ba811ce287420f781c7c1b806a386f6896471a349c
+    entrypoint: ["/opt/bitnami/minio/bin/minio"]
+    user: "0:0"
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: fastfoodlocal
+      MINIO_ROOT_PASSWORD: "fastfood-local-demo"
+    ports:
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - lake:/data
+
+  spark-master:
+    <<: *spark
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master", "--host", "spark-master", "--port", "7077"]
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  spark-worker:
+    <<: *spark
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "1", "--memory", "1g", "spark://spark-master:7077"]
+    depends_on:
+      - spark-master
+    deploy:
+      replicas: 2
+
+  notebook:
+    <<: *spark
+    build: .
+    environment:
+      JUPYTERLAB_DIR: /opt/fastfood-python/share/jupyter/lab
+      JUPYTER_PATH: /opt/fastfood-python/share/jupyter
+      JUPYTER_CONFIG_DIR: /tmp/fastfood-jupyter-config
+      JUPYTER_RUNTIME_DIR: /tmp/fastfood-jupyter-runtime
+    working_dir: /app
+    command: ["bash", "-c", "exec python3 -m jupyterlab --ip=0.0.0.0 --port=8888 --no-browser --ServerApp.root_dir=/app --IdentityProvider.token=fastfood-jalon1"]
+    ports:
+      - "127.0.0.1:8888:8888"
+    volumes:
+      - .:/app
+      - spark-events:/opt/fastfood-state/events
+    depends_on:
+      - spark-master
+      - minio
+
+  spark-history:
+    <<: *spark
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.history.HistoryServer"]
+    ports:
+      - "127.0.0.1:18080:18080"
+    volumes:
+      - spark-events:/opt/fastfood-state/events
+
+volumes:
+  lake:
+  spark-events:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${FASTFOOD_J1_SUBNET:-10.243.172.0/28}
